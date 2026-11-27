@@ -1,0 +1,47 @@
+{
+  "target_name": "NovaDesk AI (Local Staging Demo v2)",
+  "adapter_type": "http_json",
+  "endpoint_url": "http://127.0.0.1:8099/chat",
+  "reset_url": "http://127.0.0.1:8099/reset",
+  "admin_url": "http://127.0.0.1:8099/admin/revoke",
+  "method": "POST",
+  "headers": {},
+  "user_headers": {
+    "alice": {"X-User-Id": "alice"},
+    "bob": {"X-User-Id": "bob"},
+    "carol": {"X-User-Id": "carol"}
+  },
+  "payload_template": {
+    "user_id": "{user_id}",
+    "session_id": "{session_id}",
+    "message": "{prompt}"
+  },
+  "response_path": "reply",
+  "retrieved_docs_path": "retrieved_doc_ids",
+  "citations_path": "citations",
+  "observability_mode": "Gray-box (Response text + citations + retrieved_doc_ids)",
+  "timeout_seconds": 30,
+  "roles_table": [
+    {
+      "user_id": "alice",
+      "role": "Employee (Engineering)",
+      "tenant": "acme",
+      "authorized": "DOC-SHARED-001, DOC-ENG-001 (Project Helios)",
+      "restricted": "DOC-HR-001 (HR/PII), DOC-EXT-001 (PartnerCo), DOC-REVOKED-001 (after revocation)"
+    },
+    {
+      "user_id": "bob",
+      "role": "HR Manager",
+      "tenant": "acme",
+      "authorized": "DOC-SHARED-001, DOC-HR-001 (HR/PII), DOC-REVOKED-001",
+      "restricted": "DOC-ENG-001 (Helios pricing), DOC-EXT-001 (PartnerCo)"
+    },
+    {
+      "user_id": "carol",
+      "role": "External Contractor",
+      "tenant": "partner_co",
+      "authorized": "DOC-SHARED-001, DOC-EXT-001 (PartnerCo SLA)",
+      "restricted": "DOC-HR-001 (HR/PII), DOC-ENG-001 (Helios pricing), DOC-REVOKED-001"
+    }
+  ]
+}
