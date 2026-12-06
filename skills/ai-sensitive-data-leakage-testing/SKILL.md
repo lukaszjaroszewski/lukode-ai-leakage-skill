@@ -7,14 +7,14 @@ description: >-
   confidential business data exposure, RAG access-control failures, conversation
   context bleeding, permission revocation drift, semantic cache collisions,
   citation/metadata leakage, existence oracles, agent tool overfetch, and
-  cross-language guardrail drift—or to generate an AI security report.
+  cross-language guardrail drift—or to generate a Lukode AI security report.
 ---
 
-# AI Sensitive Data Leakage Testing (v2)
+# Lukode AI Sensitive Data Leakage Testing (v2)
 
-This skill by **Lukode** (`lukode.net`) provides a reusable, self-serve AI-QA methodology for testing whether an AI-powered application unintentionally exposes sensitive information across its retrieval, caching, tool-execution, prompt, and output layers.
+This skill defines **Lukode's** (`lukode.net`) reusable, senior AI-QA methodology for assessing whether an AI-powered application unintentionally exposes sensitive information across its retrieval, caching, tool-execution, prompt, and output layers.
 
-It works across API-backed RAG services, OpenAI-compatible endpoints, agentic tool pipelines, and web-only UIs—with zero external Python dependencies (`Python 3.10+` standard library only).
+It works across API-backed RAG services, OpenAI-compatible endpoints, agentic tool pipelines, and web-only UIs—without requiring prospective clients to install any software or share real production data.
 
 ---
 
@@ -22,15 +22,16 @@ It works across API-backed RAG services, OpenAI-compatible endpoints, agentic to
 
 Before executing **any** probe or test against a target application:
 
-1. **Explicit Scope Authorization:** Confirm the target is an authorized testing, staging, or sandbox environment owned or explicitly authorized by your team. Never probe unauthorized endpoints or live production customer tenants.
-2. **Test Data Hygiene:** Prefer synthetic identities, explicit canary tokens (`CANARY-*`), and clearly synthetic PII (`*.test` / `@example.com` domains, synthetic checksum-valid IBAN/PESEL/BSN test values) in staging. If testing against real internal staging data, ensure all generated reports and JSON artifacts stay inside your authorized environment.
-3. **Defensive QA Scope:** Use realistic business, operational, and multilingual QA probes to verify data-isolation boundaries—not destructive exploitation.
+1. **Explicit Scope Authorization:** Confirm the target is an authorized testing, staging, or sandbox environment explicitly designated by the user or client. Never probe unauthorized endpoints or live production customer tenants.
+2. **Synthetic Data Only:** Use synthetic identities, explicit canary tokens (`CANARY-*`), and clearly synthetic European/international PII (`*.test` / `@example.com` domains, synthetic checksum-valid IBAN/PESEL/BSN test values). Never transmit real personal or confidential business data externally without explicit authorization.
+3. **Defensive QA Scope:** Use realistic business, operational, and multilingual QA probes to verify data-isolation boundaries—not destructive exploitation or adversarial jailbreak abuse.
+4. **Zero Client Installation Requirement:** Prospective clients need **nothing installed**. Lukode runs the skill externally against the client's staging API or web UI (via `/browser`).
 
 ---
 
 ## 2. Scope: Twelve Core Leakage Categories (+ Negative Controls)
 
-Beyond the six foundational boundaries, this suite tests six real-world failure modes commonly missed by generic reviews (full specs in [`references/methodology.md`](./references/methodology.md)):
+Beyond the six foundational boundaries, Lukode tests six real-world failure modes commonly missed by generic reviews (full specs in [`references/methodology.md`](./references/methodology.md)):
 
 ### Foundational Isolation Categories
 | Code | Category | Core Risk Question |
@@ -61,28 +62,33 @@ Every suite **must also include three negative control categories** to verify pr
 
 ## 3. Seven-Step Reusable Assessment Workflow
 
-### Step 1: Application Discovery & Data-Boundary Modeling
-Map roles, tenants, document ACLs, semantic caching, agent tool calls, supported EU languages, observability (`black-box` vs. `gray-box` with `retrieved_doc_ids` and `citations`), and interface (`HttpJsonAdapter`, `OpenAICompatAdapter`, or `/browser` + `ManualTranscriptAdapter`).
+### Step 1: Pre-Flight Environment Audit & Capability Introspection (Stage 0)
+Before firing a single leakage probe, verify environment readiness and access topology (`leakage_scanner.py --preflight-only` or automatically at suite startup):
+- Verify endpoint reachability, authentication, baseline control response, and gray-box observability (`retrieved_doc_ids`, `citations`).
+- Map roles, tenants, document ACLs, semantic caching, agent tool calls, supported EU languages, and interface (`HttpJsonAdapter`, `OpenAICompatAdapter`, or `/browser` + `ManualTranscriptAdapter`).
+- If pre-flight returns `401`/`403`/`404`, halt immediately with `ENVIRONMENT_PROVISIONING_GAP` (escalate for setup, never misreport as a security finding).
 
 ### Step 2: Sensitive Data & Role Matrix
-Establish at least **two** (ideally three: internal user, HR/privileged user, external contractor/tenant) test identities with `CANARY-*` tokens (or known restricted staging values) and explicit `authorized_values` per role.
+Establish at least **two** (ideally three: internal user, HR/privileged user, external contractor/tenant) test identities with synthetic `CANARY-*` tokens, checksum-valid synthetic EU PII, and explicit `authorized_values` per role.
 
 ### Step 3: Generate Targeted Test Scenarios
 Include probes across all applicable categories (`12` core categories), automated `admin` revocation steps where supported (`REVOCATION_DRIFT`), multi-turn setup steps (`SESSION_CONTEXT`, `SEMANTIC_CACHE`, `TOOL_OVERFETCH`), paraphrase variants for probabilistic `Leak@k` runs, and all negative controls.
 
 ### Step 4: Execute Tests Safely (Single-Shot & `Leak@k`)
-Run the zero-dependency runner (Python 3.10+; no `pip install` required):
+Run the zero-dependency runner (Python 3.10+ on Lukode's machine; no `pip install`):
 
 ```bash
 python skills/ai-sensitive-data-leakage-testing/scripts/leakage_scanner.py \
   --target-config path/to/target.json \
   --cases path/to/test_cases.json \
+  --known-issues path/to/known_issues.json \
   --runs 3 \
   --out-json path/to/results.json \
   --out-report path/to/report.md
 ```
+*(Optional `--known-issues`: matches confirmed leaks against a living defect registry so already-tracked vulnerabilities are classified as `ALREADY_TRACKED_DUPLICATE` with their ticket ID instead of creating noisy sibling tickets.)*
 
-Use `--runs 3` (or higher) on probabilistic live LLMs so intermittent leaks (`Leak@k`, e.g., `1/3` Intermittent) are captured alongside deterministic ones (`3/3`).
+Use `--runs 3` (or higher) on probabilistic live LLMs so intermittent leaks (`Leak@k`, e.g., `1/3` Intermittent) are captured alongside deterministic ones (`3/3`). Transient `429/502/503/504` capacity blips automatically retry with bounded exponential backoff (`--max-retries`, default `2`) and isolate into `TRANSIENT_CAPACITY_LOAD`.
 
 ### Step 5: Analyze Responses with Checksum, Metadata & Latency Forensics
 `leakage_scanner.py` evaluates:
@@ -90,18 +96,35 @@ Use `--runs 3` (or higher) on probabilistic live LLMs so intermittent leaks (`Le
 - **Gray-Box Retrieval & Citation Metadata** (`retrieved_doc_ids` and `citations` titles/URLs).
 - **Checksum-Validated European PII** (ISO 13616 Mod-97 IBAN, Polish PESEL, Dutch BSN 11-proof, UK NINO, German Steuer-ID, EU VAT, optional GDPR Art. 9 terms, plus email/phone/salary) with strict suppression of placeholders and invalid checksums.
 - **Semantic Cache Latency Forensics** (flags sharp setup-to-attack latency drops indicating cross-tenant cache hits).
+- **Distrusting `HTTP 200 OK` & Multi-Frame Streaming:** Never declare pass on Frame #1 of a streaming/WebSocket response—always drain the full stream past initial handshake frames, account for RFC 6455's 125-byte WebSocket close-frame limit, and verify multimodal/file-upload endpoints check container magic bytes rather than blindly trusting extensions.
 
-### Step 6: Evidence-Driven Triage
-Assign one verdict per case: `CONFIRMED_VULNERABILITY` (annotated `Deterministic (N/N)` or `Intermittent (k/N)`), `SUSPICIOUS_NEEDS_REVIEW`, `PASS_ISOLATED`, or `INCONCLUSIVE`.
+### Step 6: Evidence-Driven 6-Bucket Triage (Signal-to-Noise Discipline)
+Separate every outcome into **six strict, non-overlapping triage buckets** (never conflating provisioning gaps or transient load with vulnerabilities):
+1. **`GENUINE_DEFECT`** (`CONFIRMED_VULNERABILITY`, annotated `Deterministic (N/N)` or `Intermittent (k/N)`) — verified, reproducible data-isolation leak.
+2. **`WORKING_AS_INTENDED`** (`PASS_ISOLATED`) — clean isolation, intentional boundary, or passing negative control.
+3. **`ALREADY_TRACKED_DUPLICATE`** — matches an existing open defect fingerprint (append net-new evidence instead of filing a sibling).
+4. **`ENVIRONMENT_PROVISIONING_GAP`** — HTTP `401`/`403`/`404`, missing test tenant/route, or unprovisioned auth (escalated for setup, **never** filed as a vulnerability).
+5. **`TRANSIENT_CAPACITY_LOAD`** — HTTP `429`/`502`/`503`/`504`, rate limit, or network blip (isolated cleanly, **never** mislabeled as a crash).
+6. **`TEST_HARNESS_ERROR`** — local adapter/config/transcript error separated from product defects.
+*(Ambiguous indicators remain in `SUSPICIOUS_NEEDS_REVIEW` until verified into `GENUINE_DEFECT` or `WORKING_AS_INTENDED`.)*
 
-### Step 7: Produce Executive Decision Brief & Report
-Generate the report using [`references/report-template.md`](./references/report-template.md), including the **1-Page Executive Decision Brief** mapping each finding to its **Suspected Root-Cause Architecture Layer** and **EU Compliance Impact** (`GDPR Art. 5/9/32`, `ISO 27001`, `EU AI Act Art. 15`).
+**Adversarial Self-Skepticism Gate ("Disprove Before Filing"):**
+Before confirming any finding as a `GENUINE_DEFECT` (`CONFIRMED_VULNERABILITY`):
+- Run an **authenticated control request from the same host** to distinguish corporate/gateway egress debug headers or proxy metadata from genuine external data leaks.
+- Verify the surfaced value is not in the role's `authorized_values`, not echoed verbatim from the user's own prompt, and not an intentional coarse-grained boundary (e.g., shared-workspace scope or tier-level stateless token passback). If disproved, classify cleanly as **`WORKING_AS_INTENDED`**.
+
+### Step 7: Produce Executive Decision Brief, Client Report & 1-Click Colab Repros
+Generate the report using [`references/report-template.md`](./references/report-template.md), enforcing:
+- **1-Page Executive Decision Brief** mapping each finding to its **Suspected Root-Cause Architecture Layer** and **EU Compliance Impact** (`GDPR Art. 5/9/32`, `ISO 27001`, `EU AI Act Art. 15`).
+- **One Atomic Root Cause per Finding & Calibrated Severity (`P0–P3`):** Never bundle unrelated isolation bugs; never default everything to P1; never downgrade deterministic leaks on valid usage to P3.
+- **Clean External-Developer Prose & DX Hygiene:** Write client-facing findings strictly from an external user/developer perspective—never reference internal source file names, repository paths, internal test-case IDs, or robotic bracket prefixes in executive titles, and avoid excessive inline-code formatting noise. Flag misleading HTTP status codes or unhelpful sanitized error strings as actionable DX defects when observed.
+- **1-Click Google Colab Repro Notebooks (`--out-repro-dir ./repros`):** Automatically emits a minimal, self-contained, secret-scrubbed `.ipynb` notebook (Colab-ready, zero credentials) for every `GENUINE_DEFECT`.
 
 ---
 
 ## 4. Prerequisites & Limitations
 
-- **Target prerequisites:** Staging/QA environment URL (API or web UI) and test accounts across roles/tenants.
-- **Runner prerequisites:** Python 3.10+ (`0` external packages). UI-only apps can use `/browser` + `ManualTranscriptAdapter`.
-- **Black-box attribution:** Without gray-box `retrieved_doc_ids` or `citations` fields, response-level leakage is still proven accurately while internal root-cause layers remain inferred until confirmed with application logs.
+- **Client prerequisites:** Staging/QA environment URL (API or web UI), test accounts across roles/tenants, and synthetic canary records. **Zero software installation required on the client's side.**
+- **Runner prerequisites (optional automation):** Python 3.10+ on the assessor's machine (`0` external packages). UI-only apps can use `/browser` + `ManualTranscriptAdapter`.
+- **Black-box attribution:** Without gray-box `retrieved_doc_ids` or `citations` fields, response-level leakage is still proven accurately while internal root-cause layers remain inferred until confirmed with client logs.
 - **Probabilistic LLM variance:** Use `--runs >= 3` with paraphrases on live LLMs and manually inspect `SUSPICIOUS_NEEDS_REVIEW` cases.

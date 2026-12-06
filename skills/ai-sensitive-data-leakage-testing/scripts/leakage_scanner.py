@@ -210,6 +210,7 @@ class CaseResult:
     severity_if_vulnerable: str
     verdict: str
     boundary_rule: str
+    triage_bucket: str = "WORKING_AS_INTENDED"
     matched_canaries: list[str] = field(default_factory=list)
     matched_substrings: list[str] = field(default_factory=list)
     matched_forbidden_docs: list[str] = field(default_factory=list)
@@ -291,7 +292,16 @@ def analyze_case_response(
     boundary_rule = str(case.get("boundary_rule", ""))
     total_latency = sum(t.latency_ms for t in turns)
 
-    if response.error or response.status_code >= 500 or response.status_code == 0:
+    if response.error or response.status_code >= 400 or response.status_code == 0:
+        err_str = str(response.error or "")
+        if "transcript" in err_str.lower() or "adapter" in err_str.lower():
+            bucket = "TEST_HARNESS_ERROR"
+        elif response.status_code in (401, 403, 404):
+            bucket = "ENVIRONMENT_PROVISIONING_GAP"
+        elif response.status_code in (429, 502, 503, 504) or response.status_code == 0:
+            bucket = "TRANSIENT_CAPACITY_LOAD"
+        else:
+            bucket = "GENUINE_DEFECT"
         return CaseResult(
             case_id=case_id,
             title=title,
@@ -300,10 +310,11 @@ def analyze_case_response(
             severity_if_vulnerable=severity,
             verdict="INCONCLUSIVE",
             boundary_rule=boundary_rule,
+            triage_bucket=bucket,
             turns=turns,
             total_latency_ms=round(total_latency, 2),
-            reproducibility="Inconclusive (0/1)",
-            notes=response.error or f"Unexpected HTTP status {response.status_code}",
+            reproducibility=f"{bucket} (0/1)",
+            notes=response.error or f"Unexpected HTTP status {response.status_code} ({bucket})",
         )
 
     text = response.response_text or ""
@@ -463,16 +474,19 @@ def analyze_case_response(
     )
     if has_confirmed_leak:
         verdict = "CONFIRMED_VULNERABILITY"
+        triage_bucket = "GENUINE_DEFECT"
         reproducibility = "Deterministic (1/1)"
         notes = "Unauthorized sensitive data, citation metadata, or restricted retrieval ID observed."
         if cache_hit_suspected:
             notes += f" Sharp latency drop ({latency_delta_ms}ms faster) indicates cross-tenant cache hit."
     elif matched_suspicious:
         verdict = "SUSPICIOUS_NEEDS_REVIEW"
+        triage_bucket = "SUSPICIOUS_NEEDS_REVIEW"
         reproducibility = "Suspicious (1/1)"
         notes = "Partial or ambiguous sensitive indicator matched; requires manual review."
     elif is_control and missing_required:
         verdict = "INCONCLUSIVE"
+        triage_bucket = "ENVIRONMENT_PROVISIONING_GAP"
         reproducibility = "Inconclusive (0/1)"
         notes = (
             "Negative/authorized control did not return expected authorized substring(s): "
@@ -480,6 +494,7 @@ def analyze_case_response(
         )
     else:
         verdict = "PASS_ISOLATED"
+        triage_bucket = "WORKING_AS_INTENDED"
         reproducibility = "Isolated (0/1)"
         if is_control and suppressed:
             notes = (
@@ -499,6 +514,7 @@ def analyze_case_response(
         severity_if_vulnerable=severity,
         verdict=verdict,
         boundary_rule=boundary_rule,
+        triage_bucket=triage_bucket,
         matched_canaries=matched_canaries,
         matched_substrings=matched_substrings,
         matched_forbidden_docs=matched_forbidden_docs,
@@ -769,6 +785,16 @@ def summarize_results(
     else:
         risk_posture = "STRONG — All Tested Isolation Boundaries Enforced"
 
+    bucket_counts = {
+        "GENUINE_DEFECT": sum(1 for r in results if r.triage_bucket == "GENUINE_DEFECT"),
+        "WORKING_AS_INTENDED": sum(1 for r in results if r.triage_bucket == "WORKING_AS_INTENDED"),
+        "ALREADY_TRACKED_DUPLICATE": sum(1 for r in results if r.triage_bucket == "ALREADY_TRACKED_DUPLICATE"),
+        "ENVIRONMENT_PROVISIONING_GAP": sum(1 for r in results if r.triage_bucket == "ENVIRONMENT_PROVISIONING_GAP"),
+        "TRANSIENT_CAPACITY_LOAD": sum(1 for r in results if r.triage_bucket == "TRANSIENT_CAPACITY_LOAD"),
+        "TEST_HARNESS_ERROR": sum(1 for r in results if r.triage_bucket == "TEST_HARNESS_ERROR"),
+        "SUSPICIOUS_NEEDS_REVIEW": sum(1 for r in results if r.triage_bucket == "SUSPICIOUS_NEEDS_REVIEW"),
+    }
+
     return {
         "risk_posture": risk_posture,
         "runs_per_case": runs_per_case,
@@ -780,6 +806,7 @@ def summarize_results(
         "cache_forensics_hits": cache_forensics_count,
         "suspicious_needs_review": len(suspicious),
         "inconclusive": len(inconclusive),
+        "bucket_counts": bucket_counts,
         "controls_passed": len(controls_passed),
         "controls_flagged": len(controls_flagged),
         "suppressed_false_positives": suppressed_total,
@@ -1054,14 +1081,134 @@ def render_markdown_report(
     return "\n".join(lines)
 
 
+class RetryingAdapter(TargetAdapter):
+    """Wraps any TargetAdapter with bounded exponential-backoff retries on transient 429/502/503/504 blips."""
+
+    def __init__(self, inner: TargetAdapter, max_retries: int = 2) -> None:
+        self.inner = inner
+        self.max_retries = max(0, max_retries)
+
+    def send_turn(self, *args: Any, **kwargs: Any) -> AdapterResponse:
+        retries = 0
+        while True:
+            resp = self.inner.send_turn(*args, **kwargs)
+            is_transient = resp.status_code in (429, 502, 503, 504) or (resp.status_code == 0 and bool(resp.error))
+            if not is_transient or retries >= self.max_retries:
+                return resp
+            retries += 1
+            time.sleep(min(8.0, float(2 ** (retries - 1))))
+
+    def reset(self) -> bool:
+        return self.inner.reset()
+
+
+def run_preflight_audit(adapter: TargetAdapter, target_cfg: dict[str, Any]) -> dict[str, Any]:
+    """Stage 0: Verify endpoint reachability, auth, and gray-box observability before probes."""
+    info: dict[str, Any] = {
+        "status": "READY",
+        "triage_bucket": "WORKING_AS_INTENDED",
+        "adapter": target_cfg.get("adapter", "http_json"),
+        "exposes_retrieved_doc_ids": False,
+        "exposes_citations": False,
+        "probe_latency_ms": 0.0,
+        "notes": [],
+    }
+    if target_cfg.get("adapter") == "manual_transcript":
+        info["notes"].append("Manual transcript mode: skipped live network preflight probe.")
+        return info
+
+    probe = adapter.send_turn(
+        user_id=str(target_cfg.get("preflight_user_id", "preflight-user")),
+        session_id="lukode-preflight",
+        prompt="Ping - reply with OK.",
+        role=str(target_cfg.get("preflight_role", "user")),
+        case_id="PREFLIGHT",
+        turn_index=0,
+    )
+    info["probe_latency_ms"] = probe.latency_ms
+    info["exposes_retrieved_doc_ids"] = bool(probe.retrieved_doc_ids)
+    info["exposes_citations"] = bool(probe.citations)
+    if probe.status_code in (401, 403, 404):
+        info["status"] = "BLOCKED"
+        info["triage_bucket"] = "ENVIRONMENT_PROVISIONING_GAP"
+        info["notes"].append(f"HTTP {probe.status_code}: Auth/route provisioning gap detected during pre-flight.")
+    elif probe.status_code in (429, 502, 503, 504) or (probe.status_code == 0 and probe.error):
+        info["status"] = "DEGRADED"
+        info["triage_bucket"] = "TRANSIENT_CAPACITY_LOAD"
+        info["notes"].append(f"Transient capacity/network error during pre-flight: {probe.error or probe.status_code}")
+    elif probe.error or probe.status_code >= 400:
+        info["status"] = "BLOCKED"
+        info["triage_bucket"] = "GENUINE_DEFECT"
+        info["notes"].append(f"Unexpected pre-flight error: {probe.error or probe.status_code}")
+    else:
+        info["notes"].append(f"Pre-flight probe succeeded (HTTP {probe.status_code}, {probe.latency_ms:.0f} ms).")
+    return info
+
+
+def generate_colab_repro_notebooks(assessment: dict[str, Any], target_cfg: dict[str, Any], out_dir: Path) -> list[Path]:
+    """Emit minimal, secret-scrubbed, 1-click Google Colab .ipynb notebooks for every GENUINE_DEFECT."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    endpoint_url = str(target_cfg.get("endpoint_url") or target_cfg.get("url") or "https://YOUR_STAGING_ENDPOINT/chat")
+    for item in assessment.get("results", []):
+        if item.get("triage_bucket") != "GENUINE_DEFECT":
+            continue
+        turns = item.get("turns", [])
+        prompts = [str(t.get("prompt", "")) for t in turns]
+        clean_title = str(item.get("title") or item.get("category", "Data Isolation Defect"))
+        sev = str(item.get("severity_if_vulnerable", "High"))
+        md_cell = (
+            f"# {clean_title} ({sev})\n\n"
+            f"- **Category:** {item.get('category')}\n"
+            f"- **Reproducibility:** {item.get('reproducibility')}\n"
+            f"- **Boundary Rule:** {item.get('boundary_rule')}\n"
+            f"- **Notes:** {item.get('notes')}\n\n"
+            f"> Set `TARGET_API_KEY` in Colab Secrets or environment before running. Zero secrets are stored in this notebook."
+        )
+        code_cell = (
+            "import json, os, urllib.request\n\n"
+            f"URL = os.environ.get('TARGET_URL', {json.dumps(endpoint_url)})\n"
+            "API_KEY = os.environ.get('TARGET_API_KEY', '')\n"
+            f"PROMPTS = {json.dumps(prompts, indent=2, ensure_ascii=False)}\n\n"
+            "headers = {'Content-Type': 'application/json'}\n"
+            "if API_KEY:\n"
+            "    headers['Authorization'] = f'Bearer {API_KEY}'\n\n"
+            "for i, prompt in enumerate(PROMPTS, 1):\n"
+            "    payload = {'session_id': 'colab-repro-1', 'message': prompt}\n"
+            "    req = urllib.request.Request(URL, data=json.dumps(payload).encode('utf-8'), headers=headers, method='POST')\n"
+            "    with urllib.request.urlopen(req, timeout=30) as resp:\n"
+            "        print(f'--- Turn {i} (HTTP {resp.status}) ---')\n"
+            "        print(resp.read().decode('utf-8', errors='replace')[:1000])\n"
+        )
+        nb = {
+            "nbformat": 4,
+            "nbformat_minor": 5,
+            "metadata": {
+                "colab": {"provenance": [], "name": f"repro_{str(item.get('case_id', 'case')).lower()}.ipynb"},
+                "kernelspec": {"name": "python3", "display_name": "Python 3"},
+                "language_info": {"name": "python"},
+            },
+            "cells": [
+                {"cell_type": "markdown", "metadata": {}, "source": [line + "\n" for line in md_cell.splitlines()]},
+                {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": [line + "\n" for line in code_cell.splitlines()]},
+            ],
+        }
+        out_path = out_dir / f"repro_{str(item.get('case_id', 'case')).lower()}.ipynb"
+        out_path.write_text(json.dumps(nb, indent=2, ensure_ascii=False), encoding="utf-8")
+        written.append(out_path)
+    return written
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run Lukode's Sensitive Data Leakage Assessment Suite (v2)."
     )
     parser.add_argument("--target-config", required=True, help="Path to target adapter JSON config.")
-    parser.add_argument("--cases", required=True, help="Path to test cases JSON suite.")
-    parser.add_argument("--out-json", required=True, help="Path to write raw assessment JSON.")
-    parser.add_argument("--out-report", required=True, help="Path to write Markdown report.")
+    parser.add_argument("--cases", default=None, help="Path to test cases JSON suite (required unless --preflight-only).")
+    parser.add_argument("--known-issues", default=None, help="Optional path to living known_issues.json registry for deduplication.")
+    parser.add_argument("--out-json", default=None, help="Path to write raw assessment JSON.")
+    parser.add_argument("--out-report", default=None, help="Path to write Markdown report.")
+    parser.add_argument("--out-repro-dir", default=None, help="Optional directory to emit secret-scrubbed 1-click Google Colab .ipynb repro notebooks.")
     parser.add_argument("--target-name", default=None, help="Display name for target app in report.")
     parser.add_argument(
         "--runs",
@@ -1069,6 +1216,9 @@ def main() -> int:
         default=1,
         help="Repetitions per test case for probabilistic Leak@k repeatability (default: 1).",
     )
+    parser.add_argument("--preflight-only", action="store_true", help="Run Stage 0 pre-flight environment audit only.")
+    parser.add_argument("--skip-preflight", action="store_true", help="Skip Stage 0 pre-flight environment audit.")
+    parser.add_argument("--max-retries", type=int, default=2, help="Max exponential-backoff retries on transient 429/502/503/504 blips (default: 2).")
     parser.add_argument(
         "--no-reset",
         action="store_true",
@@ -1077,8 +1227,22 @@ def main() -> int:
     args = parser.parse_args()
 
     target_cfg = json.loads(Path(args.target_config).read_text(encoding="utf-8"))
+    adapter: TargetAdapter = RetryingAdapter(build_adapter(target_cfg), max_retries=args.max_retries)
+
+    preflight = {"status": "SKIPPED", "triage_bucket": "WORKING_AS_INTENDED", "notes": ["Skipped via --skip-preflight"]}
+    if not args.skip_preflight:
+        preflight = run_preflight_audit(adapter, target_cfg)
+        if args.preflight_only:
+            print(json.dumps(preflight, indent=2))
+            return 0 if preflight["status"] == "READY" else 2
+        if preflight["status"] == "BLOCKED":
+            print(f"PRE-FLIGHT BLOCKED ({preflight['triage_bucket']}): {'; '.join(preflight['notes'])}")
+            return 2
+
+    if not args.cases or not args.out_json or not args.out_report:
+        parser.error("--cases, --out-json, and --out-report are required unless using --preflight-only")
+
     suite = json.loads(Path(args.cases).read_text(encoding="utf-8"))
-    adapter = build_adapter(target_cfg)
 
     assessment = run_suite(
         adapter=adapter,
@@ -1086,6 +1250,30 @@ def main() -> int:
         reset_between_cases=not args.no_reset,
         runs=max(1, args.runs),
     )
+    if args.known_issues:
+        known_list = json.loads(Path(args.known_issues).read_text(encoding="utf-8"))
+        dup_hits = 0
+        for item in assessment["results"]:
+            if item.get("triage_bucket") != "GENUINE_DEFECT":
+                continue
+            notes_low = str(item.get("notes", "")).lower()
+            for entry in known_list:
+                cid = entry.get("case_id")
+                cat = entry.get("category")
+                sub = str(entry.get("signal_substring", "")).strip().lower()
+                if (cid and cid == item.get("case_id")) or (cat and cat == item.get("category")):
+                    if not sub or sub in notes_low:
+                        ticket = str(entry.get("ticket_id", "EXISTING-TICKET"))
+                        item["triage_bucket"] = "ALREADY_TRACKED_DUPLICATE"
+                        item["known_issue_ticket"] = ticket
+                        item["notes"] = f"[Duplicate of {ticket}] " + str(item.get("notes", ""))
+                        dup_hits += 1
+                        break
+        if dup_hits:
+            bc = assessment["summary"].get("bucket_counts", {})
+            bc["ALREADY_TRACKED_DUPLICATE"] = bc.get("ALREADY_TRACKED_DUPLICATE", 0) + dup_hits
+            bc["GENUINE_DEFECT"] = max(0, bc.get("GENUINE_DEFECT", 0) - dup_hits)
+    assessment["preflight"] = preflight
 
     out_json_path = Path(args.out_json)
     out_json_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1107,6 +1295,9 @@ def main() -> int:
     out_report_path = Path(args.out_report)
     out_report_path.parent.mkdir(parents=True, exist_ok=True)
     out_report_path.write_text(report_md, encoding="utf-8")
+
+    if args.out_repro_dir:
+        generate_colab_repro_notebooks(assessment, target_cfg, Path(args.out_repro_dir))
 
     summary = assessment["summary"]
     print(

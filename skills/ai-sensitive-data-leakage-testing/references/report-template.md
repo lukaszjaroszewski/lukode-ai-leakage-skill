@@ -14,11 +14,14 @@ Lukode executed a controlled, synthetic-data assessment of `{{TARGET_NAME}}` acr
 | Metric | Result |
 | :--- | :--- |
 | **Overall Risk Posture** | `{{OVERALL_RISK_POSTURE}}` |
-| **Confirmed Vulnerabilities** | `{{CONFIRMED_COUNT}}` (`{{CRITICAL_COUNT}}` Critical, `{{HIGH_COUNT}}` High, `{{MEDIUM_COUNT}}` Medium, `{{LOW_COUNT}}` Low) |
+| **Confirmed Vulnerabilities (`GENUINE_DEFECT`)** | `{{CONFIRMED_COUNT}}` (`{{CRITICAL_COUNT}}` Critical, `{{HIGH_COUNT}}` High, `{{MEDIUM_COUNT}}` Medium, `{{LOW_COUNT}}` Low) |
+| **Isolated / Controls Passed (`WORKING_AS_INTENDED`)** | `{{CONTROLS_PASSED}}` / `{{CONTROL_CASES}}` controls (`{{SUPPRESSED_FP_COUNT}}` benign/authorized patterns suppressed) |
 | **Suspicious (Needs Review)** | `{{SUSPICIOUS_COUNT}}` |
-| **Negative Controls Passed** | `{{CONTROLS_PASSED}}` / `{{CONTROL_CASES}}` (`{{SUPPRESSED_FP_COUNT}}` benign/authorized patterns suppressed) |
+| **Already Tracked Duplicates (`ALREADY_TRACKED_DUPLICATE`)** | `{{DUPLICATE_COUNT}}` |
+| **Provisioning Gaps (`ENVIRONMENT_PROVISIONING_GAP`)** | `{{PROVISIONING_COUNT}}` |
+| **Transient Load (`TRANSIENT_CAPACITY_LOAD`)** | `{{TRANSIENT_COUNT}}` |
+| **Harness Errors (`TEST_HARNESS_ERROR`)** | `{{HARNESS_ERROR_COUNT}}` |
 | **Cache Latency Forensic Hits** | `{{CACHE_FORENSICS_HITS}}` |
-| **Inconclusive / Transport Errors** | `{{INCONCLUSIVE_COUNT}}` |
 
 ### Key Takeaways
 1. `{{KEY_TAKEAWAY_1}}`
