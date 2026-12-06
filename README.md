@@ -1,5 +1,7 @@
 # Lukode AI Sensitive Data Leakage Testing Skill (v3)
 
+[![CI](https://github.com/lukaszjaroszewski/lukode-ai-leakage-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/lukaszjaroszewski/lukode-ai-leakage-skill/actions/workflows/ci.yml)
+
 A self-serve AI-QA skill for **Claude Code**, **Codex**, **Antigravity**, or standalone **Python 3.10+** (`0` external dependencies) to test whether your AI/RAG/Agentic application leaks sensitive data across users, tenants, sessions, caches, tools, or languages.
 
 Built by **[Lukode](https://lukode.net)** — Independent AI & Software QA.
