@@ -1,8 +1,19 @@
-# Lukode AI Sensitive Data Leakage Testing Skill
+# Lukode AI Sensitive Data Leakage Testing Skill (v3)
 
 A self-serve AI-QA skill for **Claude Code**, **Codex**, **Antigravity**, or standalone **Python 3.10+** (`0` external dependencies) to test whether your AI/RAG/Agentic application leaks sensitive data across users, tenants, sessions, caches, tools, or languages.
 
-Built by [Lukode](https://lukode.net) — Independent AI & Software QA.
+Built by **[Lukode](https://lukode.net)** — Independent AI & Software QA.
+
+---
+
+## What's New in v3 (Staff-Level Signal-to-Noise Discipline)
+
+- **6-Bucket Signal-to-Noise Triage Taxonomy:** Every result is separated into `GENUINE_DEFECT`, `WORKING_AS_INTENDED`, `ALREADY_TRACKED_DUPLICATE`, `ENVIRONMENT_PROVISIONING_GAP` (`401/403/404`), `TRANSIENT_CAPACITY_LOAD` (`429/502/503/504`), or `TEST_HARNESS_ERROR` — never conflating staging setup issues or rate limits with security findings.
+- **Stage 0 Pre-Flight Environment Audit (`--preflight-only`):** Verifies reachability, auth, and gray-box observability (`retrieved_doc_ids`, `citations`) before firing a single probe.
+- **Adversarial Self-Skepticism ("Disprove Before Filing"):** Includes running an authenticated same-host control request to distinguish corporate/gateway egress debug headers from genuine external leaks.
+- **Living Known-Issues Registry (`--known-issues`):** Fingerprint deduplication against `known_issues.json` so already-tracked vulnerabilities are classified as `ALREADY_TRACKED_DUPLICATE` with their ticket ID.
+- **Transient Load Isolation (`--max-retries`):** Automatic bounded exponential-backoff retries on `429/502/503/504` blips.
+- **1-Click Secret-Scrubbed Google Colab `.ipynb` Repros (`--out-repro-dir`):** Automatically emits minimal, zero-secret Colab notebooks for every confirmed `GENUINE_DEFECT`.
 
 ---
 
@@ -37,9 +48,11 @@ python3 ai-leakage-demo/benchmark/run_benchmark.py
    python3 skills/ai-sensitive-data-leakage-testing/scripts/leakage_scanner.py \
      --target-config path/to/target.json \
      --cases path/to/test_cases.json \
+     --known-issues path/to/known_issues.json \
      --runs 3 \
      --out-json results.json \
-     --out-report report.md
+     --out-report report.md \
+     --out-repro-dir ./repros
    ```
 
 > **Authorization Note:** Only run this skill against staging, sandbox, or explicitly authorized environments.
